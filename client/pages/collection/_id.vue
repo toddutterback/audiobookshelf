@@ -1,42 +1,51 @@
 <template>
   <div id="page-wrapper" class="bg-bg page overflow-hidden" :class="streamLibraryItem ? 'streaming' : ''">
     <div class="w-full h-full overflow-y-auto px-2 py-6 md:p-8">
-      <div class="flex flex-col sm:flex-row max-w-6xl mx-auto">
-        <div class="w-full flex justify-center md:block sm:w-32 md:w-52" style="min-width: 240px">
-          <div class="relative" style="height: fit-content">
-            <covers-collection-cover :book-items="bookItems" :width="240" :height="120 * bookCoverAspectRatio" :book-cover-aspect-ratio="bookCoverAspectRatio" />
+      <div class="max-w-7xl mx-auto">
+        <div class="flex flex-col sm:flex-row gap-6 mb-6">
+          <div class="self-center sm:self-start">
+            <div>
+              <covers-collection-cover :book-items="bookItems" :width="240" :height="montageHeight" :cover-count="coverCount" />
+            </div>
+            <label class="mt-2 flex items-center justify-between gap-2 text-sm text-gray-300">
+              Montage covers
+              <select v-model.number="coverCount" class="bg-primary rounded-sm px-2 py-1 text-white" @change="saveCoverCount">
+                <option v-for="count in [4, 8, 12, 16]" :key="count" :value="count">{{ count }}</option>
+              </select>
+            </label>
+          </div>
+          <div class="grow min-w-0 px-2">
+
+            <div class="flex items-end flex-row flex-wrap md:flex-nowrap">
+              <h1 class="text-2xl md:text-3xl font-sans w-full md:w-fit mb-4 md:mb-0">
+                {{ collectionName }}
+              </h1>
+              <div class="grow" />
+
+              <ui-btn v-if="showPlayButton" :disabled="streaming" color="bg-success" :padding-x="4" small class="flex items-center h-9 mr-2" @click="clickPlay">
+                <span v-show="!streaming" class="material-symbols fill text-2xl -ml-2 pr-1 text-white">play_arrow</span>
+                {{ streaming ? $strings.ButtonPlaying : $strings.ButtonPlayAll }}
+              </ui-btn>
+
+              <!-- RSS feed -->
+              <ui-tooltip v-if="rssFeed" :text="$strings.LabelOpenRSSFeed" direction="top">
+                <ui-icon-btn icon="rss_feed" class="mx-0.5" :bg-color="rssFeed ? 'bg-success' : 'bg-primary'" outlined @click="showRSSFeedModal" />
+              </ui-tooltip>
+
+              <button type="button" class="h-9 w-9 flex items-center justify-center shadow-xs pl-3 pr-3 text-left focus:outline-hidden cursor-pointer text-gray-100 hover:text-gray-200 rounded-full hover:bg-white/5 mx-px" @click.stop.prevent="editClick">
+                <span class="material-symbols text-xl">edit</span>
+              </button>
+
+              <ui-context-menu-dropdown :items="contextMenuItems" class="mx-px" @action="contextMenuAction" />
+            </div>
+
+            <div v-if="description" class="mt-4 max-w-2xl">
+              <p class="text-base text-gray-100">{{ description }}</p>
+            </div>
+
           </div>
         </div>
-        <div class="grow px-2 py-6 md:py-0 md:px-10">
-          <div class="flex items-end flex-row flex-wrap md:flex-nowrap">
-            <h1 class="text-2xl md:text-3xl font-sans w-full md:w-fit mb-4 md:mb-0">
-              {{ collectionName }}
-            </h1>
-            <div class="grow" />
-
-            <ui-btn v-if="showPlayButton" :disabled="streaming" color="bg-success" :padding-x="4" small class="flex items-center h-9 mr-2" @click="clickPlay">
-              <span v-show="!streaming" class="material-symbols fill text-2xl -ml-2 pr-1 text-white">play_arrow</span>
-              {{ streaming ? $strings.ButtonPlaying : $strings.ButtonPlayAll }}
-            </ui-btn>
-
-            <!-- RSS feed -->
-            <ui-tooltip v-if="rssFeed" :text="$strings.LabelOpenRSSFeed" direction="top">
-              <ui-icon-btn icon="rss_feed" class="mx-0.5" :bg-color="rssFeed ? 'bg-success' : 'bg-primary'" outlined @click="showRSSFeedModal" />
-            </ui-tooltip>
-
-            <button type="button" class="h-9 w-9 flex items-center justify-center shadow-xs pl-3 pr-3 text-left focus:outline-hidden cursor-pointer text-gray-100 hover:text-gray-200 rounded-full hover:bg-white/5 mx-px" @click.stop.prevent="editClick">
-              <span class="material-symbols text-xl">edit</span>
-            </button>
-
-            <ui-context-menu-dropdown :items="contextMenuItems" class="mx-px" @action="contextMenuAction" />
-          </div>
-
-          <div class="my-8 max-w-2xl">
-            <p class="text-base text-gray-100">{{ description }}</p>
-          </div>
-
-          <tables-collection-books-table :books="bookItems" :collection-id="collection.id" />
-        </div>
+        <tables-collection-books-table :books="bookItems" :collection-id="collection.id" />
       </div>
     </div>
     <div v-show="processing" class="absolute top-0 left-0 w-full h-full z-10 bg-black/40 flex items-center justify-center">
@@ -72,10 +81,16 @@ export default {
   },
   data() {
     return {
-      processing: false
+      processing: false,
+      coverCount: 4
     }
   },
   computed: {
+    montageHeight() {
+      const count = Math.min(this.bookItems.length, this.coverCount)
+      const columns = Math.max(1, Math.min(this.coverCount > 4 ? 4 : 2, count))
+      return Math.max(1, Math.ceil(count / columns)) * (240 / columns) * this.bookCoverAspectRatio
+    },
     bookCoverAspectRatio() {
       return this.$store.getters['libraries/getBookCoverAspectRatio']
     },
@@ -137,6 +152,9 @@ export default {
     }
   },
   methods: {
+    saveCoverCount() {
+      localStorage.setItem('abs.collection.coverCount', String(this.coverCount))
+    },
     showRSSFeedModal() {
       this.$store.commit('globals/setRSSFeedOpenCloseModal', {
         id: this.collectionId,
@@ -256,6 +274,8 @@ export default {
     }
   },
   mounted() {
+    const savedCoverCount = Number(localStorage.getItem('abs.collection.coverCount'))
+    if ([4, 8, 12, 16].includes(savedCoverCount)) this.coverCount = savedCoverCount
     this.$root.socket.on('rss_feed_open', this.rssFeedOpen)
     this.$root.socket.on('rss_feed_closed', this.rssFeedClosed)
   },

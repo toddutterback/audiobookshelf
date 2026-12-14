@@ -1,7 +1,33 @@
 <template>
-  <div class="w-full px-1 md:px-2 py-2 overflow-hidden relative" @mouseover="mouseover" @mouseleave="mouseleave" :class="isHovering ? 'bg-white/5' : ''">
+  <article v-if="grid" class="min-w-0 overflow-hidden rounded-sm bg-primary flex flex-col">
+    <nuxt-link :to="`/item/${book.id}`" :aria-label="bookTitle" class="block bg-bg">
+      <img :src="gridCoverUrl" alt="" loading="lazy" class="w-full object-cover" :style="{ aspectRatio: 1 / bookCoverAspectRatio }" />
+    </nuxt-link>
+    <div class="grow px-2 pt-2">
+      <nuxt-link :to="`/item/${book.id}`" class="block text-sm font-semibold leading-tight hover:underline">{{ bookTitle }}</nuxt-link>
+      <p class="mt-1 text-xs text-gray-300">
+        <template v-for="(author, index) in bookAuthors">
+          <nuxt-link :key="author.id" :to="`/author/${author.id}`" class="hover:underline">{{ author.name }}</nuxt-link><span v-if="index < bookAuthors.length - 1" :key="author.id + '-separator'">, </span>
+        </template>
+      </p>
+      <p v-if="seriesList.length" class="text-xs text-gray-300">
+        <nuxt-link v-for="series in seriesList" :key="series.id" :to="`/library/${book.libraryId}/series/${series.id}`" class="block hover:underline">{{ series.text }}</nuxt-link>
+      </p>
+      <p v-if="media.duration" class="text-xs text-gray-400">{{ bookDuration }}</p>
+      <p v-if="userIsFinished || itemProgress?.progress > 0" class="text-xs" :class="userIsFinished ? 'text-success' : 'text-gray-300'">
+        {{ userIsFinished ? $strings.LabelFinished : Math.round(itemProgress.progress * 100) + '%' }}
+      </p>
+    </div>
+    <div class="flex flex-wrap items-center">
+      <ui-icon-btn v-if="showPlayBtn" borderless icon="play_arrow" :aria-label="$strings.ButtonPlay" @click="playClick" />
+      <ui-read-icon-btn :disabled="isProcessingReadUpdate" :is-read="userIsFinished" borderless @click="toggleFinished" />
+      <ui-icon-btn v-if="userCanUpdate" borderless icon="edit" aria-label="Edit book" @click="clickEdit" />
+      <ui-icon-btn v-if="userCanUpdate" borderless icon="close" aria-label="Remove from collection" :disabled="processingRemove" @click="removeClick" />
+    </div>
+  </article>
+  <div v-else class="w-full px-1 md:px-2 py-2 overflow-hidden relative" @mouseover="mouseover" @mouseleave="mouseleave" :class="isHovering ? 'bg-white/5' : ''">
     <div v-if="book" class="flex h-18 md:h-[5.5rem]">
-      <div class="w-10 min-w-10 md:w-16 md:max-w-16 h-full">
+      <div v-if="!hideDragHandle" class="w-10 min-w-10 md:w-16 md:max-w-16 h-full">
         <div class="flex h-full items-center justify-center">
           <span class="material-symbols drag-handle text-lg md:text-xl">menu</span>
         </div>
@@ -54,11 +80,13 @@
 export default {
   props: {
     collectionId: String,
+    grid: Boolean,
     book: {
       type: Object,
       default: () => {}
     },
     isDragging: Boolean,
+    hideDragHandle: Boolean,
     bookCoverAspectRatio: Number
   },
   data() {
@@ -78,6 +106,9 @@ export default {
     }
   },
   computed: {
+    gridCoverUrl() {
+      return this.$store.getters['globals/getLibraryItemCoverSrc'](this.book)
+    },
     translateDistance() {
       if (!this.userCanUpdate) return 'translate-x-0'
       return '-translate-x-24'

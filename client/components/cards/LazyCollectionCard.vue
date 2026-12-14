@@ -16,11 +16,11 @@
 
     <div v-if="!isAlternativeBookshelfView" class="categoryPlacard absolute z-30 left-0 right-0 mx-auto -bottom-6e h-6e rounded-md text-center" :style="{ width: Math.min(200, cardWidth) + 'px' }">
       <div class="w-full h-full shinyBlack flex items-center justify-center rounded-xs border" :style="{ padding: `0em ${0.5}em` }">
-        <p class="truncate" :style="{ fontSize: labelFontSize + 'em' }">{{ title }}</p>
+        <p class="flex min-w-0 justify-center gap-1" :style="{ fontSize: labelFontSize + 'em' }" :title="title + ' · ' + unreadCount + '/' + books.length + ' unread'"><span class="truncate">{{ title }}</span><span class="shrink-0 text-white/70" :aria-label="unreadCount + ' of ' + books.length + ' unread'">{{ unreadCount }}/{{ books.length }}</span></p>
       </div>
     </div>
     <div v-else class="relative z-30 left-0 right-0 mx-auto h-8e py-1e rounded-md text-center">
-      <p class="truncate" :style="{ fontSize: labelFontSize + 'em' }">{{ title }}</p>
+      <p class="flex min-w-0 justify-center gap-1" :style="{ fontSize: labelFontSize + 'em' }" :title="title + ' · ' + unreadCount + '/' + books.length + ' unread'"><span class="truncate">{{ title }}</span><span class="shrink-0 text-white/70" :aria-label="unreadCount + ' of ' + books.length + ' unread'">{{ unreadCount }}/{{ books.length }}</span></p>
     </div>
   </div>
 </template>
@@ -71,6 +71,10 @@ export default {
     },
     title() {
       return this.collection ? this.collection.name : ''
+    },
+    unreadCount() {
+      const progress = this.store.getters['user/getUserMediaProgress']
+      return this.books.filter((book) => !progress(book.id)?.isFinished).length
     },
     books() {
       return this.collection ? this.collection.books || [] : []

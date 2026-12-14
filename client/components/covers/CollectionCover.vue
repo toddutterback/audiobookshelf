@@ -1,26 +1,9 @@
 <template>
-  <div class="relative rounded-xs overflow-hidden" :style="{ width: width + 'px', height: height + 'px' }">
-    <!-- <div class="absolute top-0 left-0 w-full h-full rounded-xs overflow-hidden z-10">
-      <div class="w-full h-full border border-white/10" />
-    </div> -->
-
-    <div v-if="hasOwnCover" class="w-full h-full relative rounded-xs">
-      <div v-if="showCoverBg" class="bg-primary absolute top-0 left-0 w-full h-full">
-        <div class="w-full h-full z-0" ref="coverBg" />
-      </div>
-      <img ref="cover" :src="fullCoverUrl" @error="imageError" @load="imageLoaded" class="w-full h-full absolute top-0 left-0" :class="showCoverBg ? 'object-contain' : 'object-cover'" />
+  <div class="relative rounded-xs overflow-hidden bg-primary" :style="{ width: width + 'px', height: height + 'px' }">
+    <div v-if="covers.length" class="grid h-full gap-px" :style="gridStyle" aria-hidden="true">
+      <img v-for="book in covers" :key="book.id" :src="coverUrl(book)" alt="" loading="lazy" class="w-full h-full min-h-0 object-cover" @error="usePlaceholder" />
     </div>
-    <div v-else-if="books.length" class="flex justify-center h-full relative bg-primary/95 rounded-xs">
-      <div class="absolute top-0 left-0 w-full h-full bg-gray-400/5" />
-
-      <covers-book-cover :library-item="books[0]" :width="width / 2" :book-cover-aspect-ratio="bookCoverAspectRatio" />
-      <covers-book-cover v-if="books.length > 1" :library-item="books[1]" :width="width / 2" :book-cover-aspect-ratio="bookCoverAspectRatio" />
-    </div>
-    <div v-else class="relative w-full h-full flex items-center justify-center p-2 bg-primary rounded-xs">
-      <div class="absolute top-0 left-0 w-full h-full bg-gray-400/5" />
-
-      <p class="text-white/60 text-center" :style="{ fontSize: Math.min(1, sizeMultiplier) + 'rem' }">Empty Collection</p>
-    </div>
+    <div v-else class="flex h-full items-center justify-center p-2 text-sm text-white/60">Empty Collection</div>
   </div>
 </template>
 
@@ -33,33 +16,36 @@ export default {
     },
     width: Number,
     height: Number,
-    bookCoverAspectRatio: Number
-  },
-  data() {
-    return {
-      imageFailed: false,
-      showCoverBg: false
+    bookCoverAspectRatio: Number,
+    coverCount: {
+      type: Number,
+      default: 4
     }
   },
   computed: {
-    sizeMultiplier() {
-      if (this.bookCoverAspectRatio === 1) return this.width / (120 * 1.6 * 2)
-      return this.width / 240
+    covers() {
+      return (this.bookItems || []).slice(0, this.coverCount)
     },
-    hasOwnCover() {
-      return false
+    columns() {
+      return Math.min(this.coverCount > 4 ? 4 : 2, this.covers.length || 1)
     },
-    fullCoverUrl() {
-      return null
-    },
-    books() {
-      return this.bookItems || []
+    gridStyle() {
+      return {
+        gridTemplateColumns: `repeat(${this.columns}, minmax(0, 1fr))`,
+        gridTemplateRows: `repeat(${Math.ceil(this.covers.length / this.columns)}, minmax(0, 1fr))`
+      }
     }
   },
   methods: {
-    imageError() {},
-    imageLoaded() {}
-  },
-  mounted() {}
+    coverUrl(book) {
+      const store = this.$store || this.$nuxt.$store
+      return store.getters['globals/getLibraryItemCoverSrc'](book)
+    },
+    usePlaceholder(event) {
+      const store = this.$store || this.$nuxt.$store
+      const placeholder = store.getters['globals/getPlaceholderCoverSrc']
+      if (event.target.getAttribute('src') !== placeholder) event.target.src = placeholder
+    }
+  }
 }
 </script>
