@@ -8,7 +8,7 @@ git remote get-url upstream >/dev/null 2>&1 || git remote add upstream https://g
 git fetch origin
 git fetch upstream "refs/tags/$version:refs/tags/$version"
 git fetch upstream --tags
-base=$(git describe --first-parent --abbrev=0 --match 'v[0-9]*' "$previous")
+base=$(git describe --tags --first-parent --abbrev=0 --match 'v[0-9]*' "$previous")
 [[ $base != "$version" ]] || { echo "The previous branch already targets $version." >&2; exit 1; }
 git merge-base --is-ancestor "$base" "$version"
 [[ -z $(git status --porcelain) ]] || { echo "Save your local changes before preparing a release." >&2; exit 1; }
