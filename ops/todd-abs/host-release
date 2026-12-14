@@ -1,0 +1,177 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+action=${1:?}
+branch=${2:?}
+revision=${3:?}
+[[ $action == stage || $action == deploy ]]
+[[ $branch == todd/collections || $branch =~ ^todd/releases/v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+[[ $revision =~ ^[0-9a-f]{40}$ ]]
+
+cd /opt/audiobookshelf
+mkdir -p release-builds upgrade-backups
+chmod 700 release-builds upgrade-backups
+exec 9>release-builds/release.lock
+flock -n 9 || { echo 'Another ABS release operation is running.' >&2; exit 1; }
+work="$PWD/release-builds/$revision"
+mkdir -p "$work"
+source_dir="$work/source"
+public=https://abs.toddutterback.com/audiobookshelf
+local_abs=http://127.0.0.1:13378/audiobookshelf
+
+server_version() {
+  curl -fsS --max-time 5 "$1/status" 2>/dev/null |
+    python3 -c 'import json,sys; print(json.load(sys.stdin)["serverVersion"])' 2>/dev/null
+}
+
+running_image() {
+  docker inspect -f '{{.Image}}' audiobookshelf
+}
+
+if [[ $action == stage ]]; then
+  rm -f "$work/staged"
+  if [[ ! -d $source_dir/.git ]]; then
+    git init -q "$source_dir"
+  fi
+  git -C "$source_dir" fetch --depth=1 https://github.com/toddutterback/audiobookshelf.git "refs/heads/$branch"
+  [[ $(git -C "$source_dir" rev-parse FETCH_HEAD) == "$revision" ]] || { echo 'Branch moved. Retry staging.' >&2; exit 1; }
+  git -C "$source_dir" checkout --detach "$revision"
+fi
+version=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$source_dir/package.json")
+[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+[[ $branch == "todd/releases/v$version" || $branch == todd/collections ]]
+image="audiobookshelf-collections:$version-${revision:0:7}"
+
+stage() {
+  local current_image stage_dir test_password pash stage_ip
+  current_image=$(running_image)
+  docker build --label "org.opencontainers.image.revision=$revision" \
+    --label org.opencontainers.image.source=https://github.com/toddutterback/audiobookshelf \
+    --progress=plain -t "$image" "$source_dir" >"$work/build.log" 2>&1 ||
+    { tail -50 "$work/build.log" >&2; return 1; }
+  stage_dir=$(mktemp -d "$work/staging.XXXXXX")
+  export ABS_STAGE_DIR="$stage_dir"
+  trap cleanup_stage EXIT
+  mkdir "$stage_dir/config" "$stage_dir/metadata"
+  rsync -a --exclude='/absdatabase.sqlite*' config/ "$stage_dir/config/"
+  python3 - "$stage_dir" <<'PY'
+import sqlite3, sys
+with sqlite3.connect('file:config/absdatabase.sqlite?mode=ro', uri=True) as source:
+    with sqlite3.connect(f'{sys.argv[1]}/config/absdatabase.sqlite') as target:
+        source.backup(target)
+        assert target.execute('pragma quick_check').fetchone() == ('ok',)
+PY
+  rsync -a --exclude='/backups/' --exclude='/logs/' --exclude='/cache/' metadata/ "$stage_dir/metadata/"
+  test_password=$(openssl rand -hex 25)
+  pash=$(printf '%s' "$test_password" | docker run --rm -i --network none "$image" node -e \
+    'const password=require("fs").readFileSync(0,"utf8"); console.log(require("./dist-server/server/libs/bcryptjs").hashSync(password,8))')
+  python3 - "$stage_dir" "$pash" <<'PY'
+import sqlite3,sys
+with sqlite3.connect(f'{sys.argv[1]}/config/absdatabase.sqlite') as db:
+    assert db.execute('update users set pash=? where username=?', (sys.argv[2], 'toddsmells')).rowcount == 1
+PY
+  docker network create --internal abs-release-check >/dev/null
+  export ABS_STAGE_NETWORK_CREATED=1
+  docker run -d --name abs-release-check --network abs-release-check \
+    --mount "type=bind,source=$stage_dir/config,target=/config" \
+    --mount "type=bind,source=$stage_dir/metadata,target=/metadata" \
+    --mount 'type=bind,source=/srv/audiobooks/Audiobooks Library Complete,target=/audiobooks,readonly' \
+    "$image" >/dev/null
+  export ABS_STAGE_CONTAINER_CREATED=1
+  stage_ip=$(docker inspect -f '{{(index .NetworkSettings.Networks "abs-release-check").IPAddress}}' abs-release-check)
+  if ! wait_for_version "http://$stage_ip/audiobookshelf" "$version"; then
+    docker logs --tail 40 abs-release-check >&2
+    return 1
+  fi
+  ABS_STAGE_PASSWORD=$test_password python3 "$source_dir/ops/todd-abs/smoke.py" "http://$stage_ip/audiobookshelf"
+  for feature in 'Show unfinished books only' 'Montage covers' 'Collection view'; do
+    docker exec abs-release-check grep -rl "$feature" /app/client/dist/_nuxt >/dev/null
+  done
+  [[ $(running_image) == "$current_image" ]]
+  printf '%s\n%s\n' "$(docker image inspect -f '{{.Id}}' "$image")" "$current_image" >"$work/staged"
+  echo "Staging passed for $image. Production is still running $(server_version "$local_abs")."
+}
+
+cleanup_stage() {
+  if [[ ${ABS_STAGE_CONTAINER_CREATED:-} ]]; then docker rm -f abs-release-check >/dev/null; fi
+  if [[ ${ABS_STAGE_NETWORK_CREATED:-} ]]; then docker network rm abs-release-check >/dev/null; fi
+  if [[ ${ABS_STAGE_DIR:-} ]]; then rm -rf -- "$ABS_STAGE_DIR"; fi
+}
+
+wait_for_version() {
+  local address=$1 expected=$2 attempt
+  for attempt in {1..45}; do
+    if [[ $(server_version "$address") == "$expected" ]]; then return 0; fi
+    sleep 1
+  done
+  return 1
+}
+
+restore_on_failure() {
+  local status=$?
+  trap - EXIT
+  if ((status != 0 && production_stopped)); then
+    set +e
+    if ((candidate_started)); then
+      echo "Restoring the pre-upgrade config from $backup" >&2
+      docker compose stop audiobookshelf &&
+      mv config "$backup/config-after-failed-upgrade" &&
+      mv metadata "$backup/metadata-after-failed-upgrade" &&
+      cp -a "$backup/config" config &&
+      cp -a "$backup/metadata" metadata &&
+      cp -p "$backup/docker-compose.override.yml" docker-compose.override.yml &&
+      docker compose up -d --no-deps --pull never audiobookshelf &&
+      wait_for_version "$local_abs" "$old_version" ||
+      echo "Automatic rollback needs attention. Backup: $backup" >&2
+    else
+      docker compose start audiobookshelf
+    fi
+  fi
+  exit "$status"
+}
+
+deploy() {
+  [[ -s $work/staged ]] || { echo 'Stage this commit before deploying.' >&2; return 1; }
+  local staged_image current_image
+  { read -r staged_image; read -r current_image; } <"$work/staged"
+  [[ $(docker image inspect -f '{{.Id}}' "$image") == "$staged_image" ]]
+  [[ $(running_image) == "$current_image" ]] || { echo 'Production changed since staging. Stage again.' >&2; return 1; }
+  old_version=$(server_version "$local_abs")
+  [[ $(server_version "$public") == "$old_version" ]]
+  [[ $version != "$old_version" && $(printf '%s\n' "$old_version" "$version" | sort -V | tail -1) == "$version" ]] ||
+    { echo "Production is already at $old_version or newer." >&2; return 1; }
+  backup=$(mktemp -d "$PWD/upgrade-backups/pre-$version.XXXXXX")
+  mkdir "$backup/config" "$backup/metadata"
+  cp -p docker-compose.yml docker-compose.override.yml "$backup/"
+  printf '%s\n' "$current_image" >"$backup/previous-image.txt"
+  rsync -a metadata/ "$backup/metadata/"
+  printf 'services:\n  audiobookshelf:\n    image: %s\n' "$image" >"$backup/next-override.yml"
+  docker compose -f docker-compose.yml -f "$backup/next-override.yml" config --quiet
+  production_stopped=0
+  candidate_started=0
+  trap restore_on_failure EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  trap 'exit 129' HUP
+  production_stopped=1
+  docker compose stop audiobookshelf
+  rsync -a config/ "$backup/config/"
+  rsync -a --delete metadata/ "$backup/metadata/"
+  python3 - "$backup/config/absdatabase.sqlite" <<'PY'
+import sqlite3, sys
+with sqlite3.connect(f'file:{sys.argv[1]}?mode=ro', uri=True) as db:
+    assert db.execute('pragma integrity_check').fetchone() == ('ok',)
+PY
+  echo "Verified pre-upgrade backup: $backup"
+  candidate_started=1
+  cp "$backup/next-override.yml" docker-compose.override.yml
+  docker compose up -d --no-deps --pull never audiobookshelf
+  wait_for_version "$local_abs" "$version"
+  wait_for_version "$public" "$version"
+  [[ $(running_image) == "$staged_image" ]]
+  production_stopped=0
+  echo "Deployed $image to $public."
+}
+
+"$action"

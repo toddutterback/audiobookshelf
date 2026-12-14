@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+set -euo pipefail
+action=${1:?Usage: ops/todd-abs/release stage|deploy <version branch>}
+branch=${2:?Pass the pushed release branch}
+[[ $action == stage || $action == deploy ]]
+[[ $branch == todd/collections || $branch =~ ^todd/releases/v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+repo=https://github.com/toddutterback/audiobookshelf.git
+revision=$(git ls-remote --exit-code "$repo" "refs/heads/$branch" | cut -f1)
+[[ $revision =~ ^[0-9a-f]{40}$ ]]
+script_dir=$(cd "$(dirname "$0")" && pwd)
+ssh -o BatchMode=yes "${ABS_SSH_HOST:-user@192.168.4.85}" \
+  "bash -s -- $action $branch $revision" < "$script_dir/host-release"

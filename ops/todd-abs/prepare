@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+version=${1:?Usage: ops/todd-abs/prepare vX.Y.Z [previous Collections branch]}
+previous=${2:-origin/todd/collections}
+[[ $version =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+git remote get-url upstream >/dev/null 2>&1 || git remote add upstream https://github.com/advplyr/audiobookshelf.git
+git fetch origin
+git fetch upstream "refs/tags/$version:refs/tags/$version"
+git fetch upstream --tags
+base=$(git describe --first-parent --abbrev=0 --match 'v[0-9]*' "$previous")
+[[ $base != "$version" ]] || { echo "The previous branch already targets $version." >&2; exit 1; }
+git merge-base --is-ancestor "$base" "$version"
+[[ -z $(git status --porcelain) ]] || { echo "Save your local changes before preparing a release." >&2; exit 1; }
+branch="todd/releases/$version"
+commits=()
+while IFS= read -r commit; do
+  [[ -n $commit ]] && commits+=("$commit")
+done < <(git rev-list --reverse "$base..$previous")
+[[ ${#commits[@]} -gt 0 ]]
+git switch -c "$branch" "$version"
+if ! git -c rerere.enabled=true cherry-pick "${commits[@]}"; then
+  echo "Resolve the conflicts, stage the resolutions, then run git cherry-pick --continue." >&2
+  exit 1
+fi
+printf 'Prepared %s from %s. Review the diff before pushing.\n' "$branch" "$version"
