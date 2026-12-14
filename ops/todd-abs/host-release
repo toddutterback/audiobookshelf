@@ -73,7 +73,7 @@ with sqlite3.connect(f'{sys.argv[1]}/config/absdatabase.sqlite') as db:
 PY
   docker network create --internal abs-release-check >/dev/null
   export ABS_STAGE_NETWORK_CREATED=1
-  docker run -d --name abs-release-check --network abs-release-check \
+  docker run -d --name abs-release-check --network abs-release-check --user "$(id -u):$(id -g)" \
     --mount "type=bind,source=$stage_dir/config,target=/config" \
     --mount "type=bind,source=$stage_dir/metadata,target=/metadata" \
     --mount 'type=bind,source=/srv/audiobooks/Audiobooks Library Complete,target=/audiobooks,readonly' \
@@ -88,15 +88,17 @@ PY
   for feature in 'Show unfinished books only' 'Montage covers' 'Collection view'; do
     docker exec abs-release-check grep -rl "$feature" /app/client/dist/_nuxt >/dev/null
   done
+  cleanup_stage
+  trap - EXIT
   [[ $(running_image) == "$current_image" ]]
   printf '%s\n%s\n' "$(docker image inspect -f '{{.Id}}' "$image")" "$current_image" >"$work/staged"
   echo "Staging passed for $image. Production is still running $(server_version "$local_abs")."
 }
 
 cleanup_stage() {
-  if [[ ${ABS_STAGE_CONTAINER_CREATED:-} ]]; then docker rm -f abs-release-check >/dev/null; fi
-  if [[ ${ABS_STAGE_NETWORK_CREATED:-} ]]; then docker network rm abs-release-check >/dev/null; fi
-  if [[ ${ABS_STAGE_DIR:-} ]]; then rm -rf -- "$ABS_STAGE_DIR"; fi
+  if [[ ${ABS_STAGE_CONTAINER_CREATED:-} ]]; then docker rm -f abs-release-check >/dev/null; unset ABS_STAGE_CONTAINER_CREATED; fi
+  if [[ ${ABS_STAGE_NETWORK_CREATED:-} ]]; then docker network rm abs-release-check >/dev/null; unset ABS_STAGE_NETWORK_CREATED; fi
+  if [[ ${ABS_STAGE_DIR:-} ]]; then rm -rf -- "$ABS_STAGE_DIR"; unset ABS_STAGE_DIR; fi
 }
 
 wait_for_version() {
